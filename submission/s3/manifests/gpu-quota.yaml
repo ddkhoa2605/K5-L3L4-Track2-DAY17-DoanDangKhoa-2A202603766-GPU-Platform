@@ -1,0 +1,42 @@
+# Sharing 7 T4: 5 for prod inference (namespace quota), 2 for retraining Jobs (Kueue).
+# Prod is NOT a Kueue queue, so retraining cannot borrow prod GPUs: the two pools are fixed
+# and never compete. 5 = 4 replicas at design peak + 1 for rolling-update surge / a spare.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: gpu-quota
+  namespace: logix-prod
+spec:
+  hard:
+    requests.nvidia.com/gpu: "5"   # equals KEDA maxReplicaCount; raise both together after a conscious decision
+---
+apiVersion: kueue.x-k8s.io/v1beta1
+kind: ResourceFlavor
+metadata:
+  name: t4
+spec:
+  nodeLabels:
+    nvidia.com/gpu.product: Tesla-T4
+---
+apiVersion: kueue.x-k8s.io/v1beta1
+kind: ClusterQueue
+metadata:
+  name: retrain
+spec:
+  namespaceSelector: {}
+  resourceGroups:
+    - coveredResources: ["nvidia.com/gpu", "cpu", "memory"]
+      flavors:
+        - name: t4
+          resources:
+            - {name: "nvidia.com/gpu", nominalQuota: 2}   # fixed 2 GPUs for retraining, no borrowing
+            - {name: "cpu", nominalQuota: 16}
+            - {name: "memory", nominalQuota: 64Gi}
+---
+apiVersion: kueue.x-k8s.io/v1beta1
+kind: LocalQueue
+metadata:
+  name: retrain
+  namespace: logix-data
+spec:
+  clusterQueue: retrain

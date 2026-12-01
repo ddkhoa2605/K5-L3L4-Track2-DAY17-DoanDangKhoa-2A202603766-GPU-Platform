@@ -1,0 +1,73 @@
+# Section 3 · LogiX-VN parcel sorting, scaled 100x. Numbers are explained in DESIGN.md.
+app:
+  name: "LogiX-VN parcel image classifier (ResNet-18, 10 classes)"
+  one_line: "Sorting-hub cameras send parcel crops; the model picks the chute so the belt diverter can route each parcel."
+load:
+  peak_rps: 12000        # images/s at peak, all hubs together
+  peak_to_avg: 4
+  slo_p95_ms: 200        # camera -> chute decision, before the parcel reaches the diverter
+  assumption_why: "Today 1 hub x 4 belts x ~30 images/s at peak = 120 img/s (a belt moves ~7-8 parcels/s, 4 camera faces each). 100x = 12,000 img/s. Peak/avg = 4 because sorting is concentrated in evening/night waves and sale days. 200 ms is the time budget before the parcel passes the diverter. If real peak is 2x higher the GPU tier goes 4 -> 7 replicas (see DESIGN.md)."
+tiers:
+  - name: "gateway"
+    kind: "Deployment"
+    bound: "io"
+    load_share: 1.0
+    per_replica_rps: 2000   # async, ~30 requests in flight per replica
+    target_util: 0.6
+    replicas_peak: 10       # ceil(12000 * 1.0 / (2000 * 0.6))
+    replicas_min: 3
+    latency_s: 0.015
+    in_flight: 180          # 12000 * 0.015
+    cold_start_s: 5
+    scale_signal: "concurrency"
+    gpu: {type: none, per_replica: 0, sharing: none}
+  - name: "classifier"
+    kind: "Deployment"
+    bound: "gpu"
+    load_share: 1.0
+    per_replica_rps: 6500   # 0.25 x X_gpu measured in S1 (26,111 img/s at batch 128); see DESIGN.md
+    target_util: 0.6
+    replicas_peak: 4        # ceil(12000 * 1.0 / (6500 * 0.6)) = ceil(3.08)
+    replicas_min: 2
+    latency_s: 0.045
+    in_flight: 540          # 12000 * 0.045
+    cold_start_s: 35        # pod Ready (image + CUDA + model); S1 T_cold=0.28 s is only the model part
+    scale_signal: "queue_depth"
+    gpu: {type: "nvidia-t4", per_replica: 1, sharing: dedicated}
+  - name: "result-writer"
+    kind: "Deployment"
+    bound: "io"
+    load_share: 0.25        # 4 camera faces are merged into 1 parcel decision
+    per_replica_rps: 1000   # each decision waits ~60 ms on the routing DB (like W3 in S2)
+    target_util: 0.6
+    replicas_peak: 5        # ceil(12000 * 0.25 / (1000 * 0.6))
+    replicas_min: 2
+    latency_s: 0.06
+    in_flight: 180          # 3000 * 0.06
+    cold_start_s: 5
+    scale_signal: "queue_depth"
+    gpu: {type: none, per_replica: 0, sharing: none}
+evidence:
+  from_s1: {X_gpu_img_s: 26110.623190693575, T_cold_s: 0.2775161270001263}
+  from_s2: {queue_policy_p95_wait_s: 1, cpu_policy_p95_wait_s: 173}
+cost:
+  gpu_hour_usd: 0.35       # assumed on-demand T4 price, to be re-checked with the provider
+  gpu_hours_per_day_min: 48    # 2 T4 x 24 h
+  gpu_hours_per_day_peak: 96   # 4 T4 x 24 h on a sale day
+  usd_per_1k_requests: 0.00017 # typical day: 60 GPU-h + CPU tiers, 172.8M images (see DESIGN.md)
+failure_modes:
+  - what: "Camera or belt drift (dirty lens, light change, new box type) so the classifier is confidently wrong or unsure"
+    detect: "Share of predictions with max softmax < 0.6, per belt, over 5 min; alert when it doubles vs the 7-day baseline. Parcels sent to the manual chute per belt."
+    respond: "Send low-confidence parcels to the manual chute instead of guessing, page the hub, and roll back to the previous model version if it started with a deploy."
+  - what: "Burst (sale-day wave) 3x within 5 min while a new GPU pod needs ~35 s to become Ready"
+    detect: "Oldest request age in the classifier queue > 100 ms, or queue_depth per replica above threshold; p95 camera-to-decision latency approaching 200 ms."
+    respond: "Scale on queue depth (not CPU: S2 gave p95 wait 1 s vs 173 s), keep 40% headroom (rho=0.6), pre-scale by schedule before known waves; at queue age > 150 ms the gateway sheds load to the manual chute."
+  - what: "New image or node gives a pod that is Running but cannot run kernels (wrong arch such as sm_90 on T4, or the checkpoint did not load)"
+    detect: "readinessProbe runs a real forward on a dummy batch; rollout stalls with 0 ready new pods; error 'no kernel image is available' in logs."
+    respond: "Rolling update with maxUnavailable 0 keeps the old ReplicaSet serving; alert on stalled rollout and roll back automatically."
+  - what: "Routing database slows from 60 ms to 600 ms, result-writer threads fill up and decisions arrive after the diverter"
+    detect: "result-writer p95 latency and queue_depth; DB call timeout rate."
+    respond: "Circuit breaker with a short timeout, fall back to the cached chute map for the next parcels, scale writer on queue depth, and keep decisions in the queue (no drop) while the DB recovers."
+  - what: "GPU node fault (Xid error, ECC) or spot/preempted node removes a T4"
+    detect: "DCGM Xid or ECC counters, pod restarts, replicas Ready < replicas_min."
+    respond: "At least 2 replicas on different nodes with a PodDisruptionBudget; the scheduler recreates the pod, and traffic goes to healthy replicas in the meantime."

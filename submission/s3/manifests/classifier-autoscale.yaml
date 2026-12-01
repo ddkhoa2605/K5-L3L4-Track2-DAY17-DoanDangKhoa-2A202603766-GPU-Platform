@@ -1,0 +1,41 @@
+# Scale the GPU tier on queue depth, not CPU. In S2 the CPU policy got p95 wait 173 s
+# (an IO-bound worker is ~15% CPU even when saturated) and the queue policy got 1 s,
+# but that was measured at T_cold = 0.28 s. At T_cold 25-40 s the queue policy still had
+# p95 wait 13-33 s (results of extra replays in FINDINGS.md), so a queue signal alone is
+# not enough for a 35 s pod: the cron trigger below pre-scales before the evening wave.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: parcel-classifier
+  namespace: logix-prod
+spec:
+  scaleTargetRef:
+    name: parcel-classifier
+  minReplicaCount: 2               # replicas_min: two nodes, survive one fault
+  maxReplicaCount: 5               # 4 at design peak + 1 spare; equals the prod GPU quota (gpu-quota.yaml)
+  pollingInterval: 5
+  cooldownPeriod: 300              # scale down slowly: a pod costs ~35 s to come back
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleUp:
+          stabilizationWindowSeconds: 0
+          policies:
+            - {type: Percent, value: 100, periodSeconds: 15}
+        scaleDown:
+          stabilizationWindowSeconds: 300
+          policies:
+            - {type: Pods, value: 1, periodSeconds: 120}
+  triggers:
+    - type: prometheus
+      metadata:
+        serverAddress: http://prometheus.monitoring.svc:9090
+        query: sum(classifier_queue_depth) / count(classifier_queue_depth)
+        threshold: "400"           # images waiting per replica = 400 / 6,500 img/s ~ 61 ms of work, well under
+                                   # the 200 ms SLO (1,500 would be 0.23 s: already late). Tune after load test.
+    - type: cron                   # known evening sorting wave: be ready before it starts
+      metadata:
+        timezone: Asia/Ho_Chi_Minh
+        start: 0 17 * * *
+        end: 0 23 * * *
+        desiredReplicas: "4"
