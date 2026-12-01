@@ -58,7 +58,38 @@ def policy_queue(obs: Obs, mem: dict) -> int:
       * a burst that lasts less than one cold start
       * scaling down too eagerly, then paying the cold start again
     """
-    raise NotImplementedError("TODO: section 2, stage 6")
+    # --- arrival-rate estimate (tasks/s) from what we can observe -------------------------
+    # In one second the system served `running` tasks and the backlog moved by
+    # (waiting - previous waiting), so arrivals ~= running + d(waiting)/dt. Smooth with an EWMA.
+    prev = mem.get("prev")
+    if prev is not None and obs.t > prev[0]:
+        dt = obs.t - prev[0]
+        inst = max(0.0, obs.running + (obs.waiting - prev[1]) / dt)
+        rate = 0.5 * inst + 0.5 * mem.get("rate", inst)
+    else:
+        rate = float(obs.running + obs.waiting)
+    mem["prev"], mem["rate"] = (obs.t, obs.waiting), rate
+
+    cap = obs.capacity
+    # Workers needed to keep up with arrivals (with headroom), plus workers to clear the backlog.
+    # A worker that is still starting only helps after cold_s, so the backlog is spread over
+    # the time a new worker needs to become Ready (at least one decision interval).
+    horizon = max(float(DECIDE_EVERY), min(obs.cold_s, 20.0))
+    need = math.ceil(1.2 * rate / cap) + math.ceil(obs.waiting / (cap * horizon))
+
+    # Count starting workers once (they are part of `current`), never count them twice.
+    current = obs.ready + obs.starting
+    want = max(MIN_WORKERS, min(MAX_WORKERS, need))
+
+    # Scale up immediately; scale down only after the lower recommendation has persisted for
+    # about one cold start, so a short dip does not make us pay the cold start again.
+    hist = mem.setdefault("recs", [])
+    hist.append((obs.t, want))
+    window = max(15.0, obs.cold_s)
+    mem["recs"] = hist = [(t, d) for t, d in hist if obs.t - t <= window]
+    if want < current:
+        want = max(want, max(d for _, d in hist))
+    return want
 
 
 POLICIES = {"cpu": policy_cpu, "queue": policy_queue}
