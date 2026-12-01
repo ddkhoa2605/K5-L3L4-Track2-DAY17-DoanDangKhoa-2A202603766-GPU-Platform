@@ -92,9 +92,11 @@ def train_one_epoch(model, opt, loader, device) -> list[float]:
 
 
 def prepare_for_inference(model, device):
-    return model.to(device).eval()
+    model = model.to(device).eval()
+    return model.half() if device.type == "cuda" else model
 
 
 @torch.no_grad()
 def infer_step(model, x):
-    return model(gpu_preprocess(x))
+    x = gpu_preprocess(x)
+    return model(x.half() if next(model.parameters()).dtype == torch.float16 else x)
