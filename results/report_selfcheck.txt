@@ -1,0 +1,80 @@
+$ python run.py status
+
+LAB 17 · progress
+  ── pre ──
+   ● env.json (GPU notebook)
+   ● local.json (laptop)
+  ── s1 ──
+   ● baseline measured
+   ● profile captured
+   ● ≥ 3 optimised runs
+   ● STACK.md + OPTIMISE.md
+   ● results/s1.json exported
+  ── s2 ──
+   ● predictions written first
+   ● matrix measured
+   ● shard correct
+   ● queue policy replayed
+   ● results/s2.json exported
+  ── s3 ──
+   ● design.yaml
+   ● DESIGN (any format)
+
+  ████████████████████████████ 14/14
+
+$ python run.py s2 spawn
+pid 31888 starting a pool
+[0, 1, 4, 9, 16, 25, 36, 49]
+
+✓ demo_spawn ran cleanly
+
+$ python run.py s3 check
+
+Section 3 · consistency checks (the TA judges the design itself)
+  ✓ design.yaml exists
+  ✓ a DESIGN file in any format
+  ✓ app named and described
+  ✓ peak load, SLO and the reason for them
+  ✓ at least 2 tiers
+  ✓ [gateway] replicas_peak = ceil(λ·share / (X·ρ))
+  ✓ [gateway] in_flight = λ·W (Little)
+  ✓ [gateway] scale signal chosen
+  ✓ [classifier] replicas_peak = ceil(λ·share / (X·ρ))
+  ✓ [classifier] in_flight = λ·W (Little)
+  ✓ [classifier] scale signal chosen
+  ✓ [classifier] GPU per replica is a whole number
+  ✓ [result-writer] replicas_peak = ceil(λ·share / (X·ρ))
+  ✓ [result-writer] in_flight = λ·W (Little)
+  ✓ [result-writer] scale signal chosen
+  ✓ evidence matches results/s1.json
+  ✓ evidence matches results/s2.json
+  ✓ cost filled
+  ✓ ≥ 3 failure modes with detect + respond
+  ✓ 2–4 manifest files
+  ✓ every nvidia.com/gpu is a whole number
+  ✓ a serving manifest has a readinessProbe
+
+  22/22 checks pass
+
+$ python run.py grade
+GPU speed-up targets are provisional: not calibrated for official grading yet.
+See RUBRIC.md. This self-check is a practice estimate, not a calibrated GPU score.
+
+Public self-check · scripted points only (estimate)
+  ✓  3/3  s1.baseline valid on a GPU
+  ✓  6/6  s1.≥3 optimised runs, predictions unchanged
+  ✓  8/8  s1.infer speed-up 15.74× (floor 3.0× for Tesla T4)
+  ✓  4/4  s1.train speed-up 3.98×, loss not worse
+  ✓  2/2  s1.timings internally consistent
+  ✓  2/2  s1.results/s1.json exported from a real run
+  ✓  3/3  s2.predictions saved before measuring
+  ✓  6/6  s2.matrix: 12/12 cells ran
+  ✓  3/3  s2.demo_spawn runs under spawn
+  ✓  4/4  s2.shard: every parcel exactly once
+  ✓  3/3  s2.shard: imbalance 1.03× (≤ 1.25)
+  ✓  8/8  s2.queue policy cost vs reference on public seeds (×0.76, ×0.91, ×0.71, ×0.97, ×0.69, ×0.79; ≤ ×1.25 = full)
+  ✓  3/3  s2.w1 scaling curve measured (efficiency shape checked by TA)
+  ✓ 12/12 s3.consistency checks 22/22
+
+  ████████████████████████████ 67/67 scripted   + 33 judged by TA (RUBRIC.md) + up to 10 bonus
+
